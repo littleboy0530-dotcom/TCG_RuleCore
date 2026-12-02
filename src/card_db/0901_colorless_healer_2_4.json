@@ -1,0 +1,27 @@
+{
+  "id": 901,
+  "name": "떠돌이 치유사",
+  "cost": { "fixed": ["NonColor", "NonColor", "NonColor"], "per_x": [] },
+  "kind": { "Minion": { "attack": 2, "health": 4 } },
+  "keywords": [],
+  "abilities": [
+    {
+      "Triggered": {
+        "trigger": "OnPlay",
+        "effect": {
+          "Heal": {
+            "target": {
+              "Chosen": {
+                "side": "Any",
+                "kind": ["Minion", "Player"],
+                "keyword": [],
+                "place": "Field"
+              }
+            },
+            "amount": { "Fixed": 5 }
+          }
+        }
+      }
+    }
+  ]
+}

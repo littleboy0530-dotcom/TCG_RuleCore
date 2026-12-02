@@ -1,0 +1,32 @@
+{
+  "id": 102,
+  "name": "불꽃 연사",
+  "cost": { "fixed": ["NonColor"], "per_x": [{ "Color": 1 }] },
+  "kind": { "Spell": { "lasting": 0 } },
+  "keywords": [],
+  "abilities": [
+    {
+      "Triggered": {
+        "trigger": "OnPlay",
+        "effect": {
+          "Repeat": {
+            "times": "X",
+            "effect": {
+              "Damage": {
+                "target": {
+                  "Random": {
+                    "side": "Enemy",
+                    "kind": ["Minion", "Player"],
+                    "keyword": [],
+                    "place": "Field"
+                  }
+                },
+                "amount": { "Fixed": 3 }
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

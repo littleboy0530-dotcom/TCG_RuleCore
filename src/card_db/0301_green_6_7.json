@@ -1,0 +1,11 @@
+{
+  "id": 301,
+  "name": "숲의 거신",
+  "cost": {
+    "fixed": [{ "Color": 4 }, { "Color": 4 }, { "Color": 4 }, "NonColor", "NonColor", "NonColor"],
+    "per_x": []
+  },
+  "kind": { "Minion": { "attack": 6, "health": 7 } },
+  "keywords": [],
+  "abilities": []
+}

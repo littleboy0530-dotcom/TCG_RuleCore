@@ -1,0 +1,17 @@
+{
+  "id": 1,
+  "name": "적색 마법사",
+  "cost": { "fixed": [], "per_x": [] },
+  "kind": {
+    "Player": {
+      "hp": 30,
+      "deck_size": 30,
+      "deck_rule": [{ "OnlyColors": 1 }],
+      "max_resources": 5,
+      "modifiers": [{ "CostReduction": { "colors": "Red", "amount": 1 } }],
+      "exclusive_card": []
+    }
+  },
+  "keywords": [],
+  "abilities": []
+}
