@@ -3,6 +3,9 @@ name = "TCG_core"
 version = "0.1.0"
 edition = "2024"
 
+[lib]
+name = "tcg_core" # 패키지 이름은 TCG_core 그대로, 코드에서 쓰는 크레이트 이름만 snake_case
+
 [dependencies]
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"

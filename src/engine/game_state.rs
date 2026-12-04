@@ -54,29 +54,19 @@ impl GameState {
             return Err(MoveError::CannotMoveHero(id));
         }
 
-
-
-        Ok(())
+        // TODO: 출발 구역에서 빼고 도착 구역에 넣기, 상태 초기화
+        todo!("move_card: {id}를 {place:?}에서 {to:?}로 옮기기")
     }
 
     /// 카드가 있는 곳: (구역의 주인, 구역). 게임에 없는 카드면 None.
     /// 마법사(hero)는 Place::Field로 찾힌다.
     pub fn find_card(&self, id: CardId) -> Option<(PlayerId, Place)> {
         for player in &self.players {
-            let place = if player.field().contains(id) {
-                Place::Field
-            } else if player.hand().contains(id) {
-                Place::Hand
-            } else if player.mana().contains(id) {
-                Place::Mana
-            } else if player.graveyard().contains(id) {
-                Place::Graveyard
-            } else if player.library().contains(id) {
-                Place::Library
-            } else {
-                continue;
-            };
-            return Some((player.id(), place));
+            for place in Place::list(){
+                if player.zone(place).contains(id){
+                    return Some((player.id(), place))
+                }
+            }
         }
         None
     }
@@ -186,7 +176,7 @@ mod tests {
     }
 
     fn library_defs(game: &GameState, p: usize) -> Vec<DefId> {
-        game.players[p].library().cards().iter().map(|id| game.cards[id].def.id).collect()
+        game.players[p].zone(Place::Library).cards().iter().map(|id| game.cards[id].def.id).collect()
     }
 
     #[test]
@@ -199,8 +189,8 @@ mod tests {
             let hero = &game.cards[&p.field().hero()];
             assert!(hero.is_wizard());
             assert_eq!(hero.owner, p.id());
-            assert_eq!(p.library().size(), 5);
-            assert!(p.library().cards().iter().all(|id| game.cards[id].owner == p.id()));
+            assert_eq!(p.zone(Place::Library).size(), 5);
+            assert!(p.zone(Place::Library).cards().iter().all(|id| game.cards[id].owner == p.id()));
         }
         let mut defs = library_defs(&game, 0);
         defs.sort();

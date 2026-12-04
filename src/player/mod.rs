@@ -6,6 +6,7 @@ pub mod wizard;
 pub mod mana;
 pub mod field;
 pub mod library;
+pub mod zone;
 
 pub use wizard::*;
 pub use deck::*;
@@ -14,6 +15,7 @@ pub use mana::*;
 pub use graveyard::*;
 pub use field::*;
 pub use library::*;
+pub(crate) use zone::Zone;
 
 use crate::card::CardId;
 
@@ -23,14 +25,6 @@ const MAX_FIELD_SIZE:usize = 5;//마법사 제외
 const MAX_HAND_SIZE:usize = 10;
 const MAX_LIBRARY_SIZE:usize = 128;
 const MAX_GRAVEYARD_SIZE:usize = 512;
-
-/// 구역 목록에서 id 하나를 순서를 유지하며 뺀다. 없었으면 false.
-fn remove_id(list: &mut Vec<CardId>, id: CardId) -> bool {
-    match list.iter().position(|&c| c == id) {
-        Some(i) => { list.remove(i); true }
-        None => false,
-    }
-}
 
 /// 플레이어 = 좌석. 구역들을 갖고 턴을 진행한다.
 /// 싸우는 마법사(hero)는 카드처럼 동작하며 field 안에 있다.
@@ -53,37 +47,35 @@ impl Player {
 
     /// 구역이 가득 차서 더 넣을 수 없는지
     pub fn is_full(&self, place: Place) -> bool {
-        match place {
-            Place::Field => self.field.size() >= MAX_FIELD_SIZE,
-            Place::Graveyard => self.graveyard.size() >= MAX_GRAVEYARD_SIZE,
-            Place::Hand => self.hand.size() >= MAX_HAND_SIZE,
-            Place::Mana => self.mana.size() >= self.mana.max_size() as usize,
-            Place::Library => self.library.size() >= MAX_LIBRARY_SIZE,
-        }
+        self.zone(place).is_full()
     }
 
     pub fn id(&self) -> PlayerId {
         self.id
     }
 
-    pub fn field(&self) -> &Field {
+    pub fn field(&self) -> &Field{
         &self.field
     }
 
-    pub fn library(&self) -> &Library {
-        &self.library
+    pub (crate) fn zone(&self, place: Place) -> &dyn Zone {
+        match place {
+            Place::Field => &self.field,
+            Place::Hand => &self.hand,
+            Place::Mana => &self.mana,
+            Place::Graveyard => &self.graveyard,
+            Place::Library => &self.library,
+        }
     }
 
-    pub fn hand(&self) -> &Hand {
-        &self.hand
-    }
-
-    pub fn graveyard(&self) -> &Graveyard {
-        &self.graveyard
-    }
-
-    pub fn mana(&self) -> &Mana {
-        &self.mana
+    pub(crate) fn zone_mut(&mut self, place: Place) -> &mut dyn Zone {
+        match place {
+            Place::Field => &mut self.field,
+            Place::Hand => &mut self.hand,
+            Place::Mana => &mut self.mana,
+            Place::Graveyard => &mut self.graveyard,
+            Place::Library => &mut self.library,
+        }
     }
 }
 
@@ -100,4 +92,10 @@ pub enum Place{
     Hand,
     Mana,
     Graveyard,
+}
+
+impl Place {
+    pub (crate) fn list() -> [Place;5]{
+        [Place::Field, Place::Graveyard, Place::Hand, Place::Library, Place::Mana]
+    }
 }
