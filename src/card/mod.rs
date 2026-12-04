@@ -34,8 +34,15 @@ impl Kind {
         }
     }
 
+    pub fn as_wizard(&self) -> Option<&WizardDef> {
+        match self {
+            Kind::Player(w) => Some(w),
+            _ => None,
+        }
+    }
+
     pub fn is_wizard(&self) -> bool {
-        matches!(self, Kind::Player(_))
+        self.as_wizard().is_some()
     }
 }
 
@@ -52,6 +59,10 @@ pub struct CardDef{
 impl CardDef {
     pub fn is_wizard(&self) -> bool {
         self.kind.is_wizard()
+    }
+
+    pub fn as_wizard(&self) -> Option<&WizardDef> {
+        self.kind.as_wizard()
     }
 }
 

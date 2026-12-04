@@ -270,11 +270,18 @@ fn resolve(effect: &Effect, ctx: &Context, game: &mut GameState);
 - 상대가 응답할 수 있으면(전조, 청색 차단) `(Effect, Context)`를 이벤트 큐에 넣고 응답이 끝난 뒤 `resolve`한다. 차단되면 버린다.
 - 효과가 다른 트리거를 일으키면(예: 피해로 죽어 파괴시 발동) 새 `Context`를 큐에 넣고, 지금 효과가 끝난 뒤 처리한다.
 
+## 룰 결정 (2026-12-02)
+
+- **체력 지불은 피해가 아니다.** 자색 등의 "체력 지불"은 생명력을 잃는 것이다. "피해를 받을 때" 트리거, 피해 감소, 피해 이벤트가 반응하지 않는다. 엔진에서는 피해(`damage`)와 생명력 잃기를 다른 경로로 처리한다 (시나리오 9).
+- **"무작위 적"은 상대 마법사를 포함한다.** `Filter { side: Enemy, kind: [Minion, Player], place: Field }`.
+  - "무작위 적 소환수"는 상대 소환수 중에서만 고른다: `kind: [Minion]`.
+  - 마법사가 필드에 있는 것으로 보기 때문에(`Field.hero`) 두 경우 모두 `kind`만 바꾸면 된다.
+- **마법사 수치는 마법사마다 다르다.** `WizardDef.hp`와 `deck_size`는 카드마다 정하고, 기본값은 둘 다 30이다.
+- **자원존의 카드 정보는 `CardInstance`에 있다.** 깐 턴은 `entered_turn`, 사용 여부는 `tapped`다. 깐 순서(영창 패턴)는 `Mana`의 `Vec<CardId>` 순서다.
+
 ## 미해결 사항
 
-- **자색의 체력 지불**: 피해인지 생명력 잃기인지 정해야 한다. 피해라면 "피해를 받을 때" 트리거와 피해 감소가 반응한다(시나리오 9).
 - **`Ability::Static`**: 오라, 비용 수정 같은 상시 효과는 "있는 동안 적용"이라 한 번 실행하는 `Effect`와 성격이 달라서 별도 타입이 필요하다.
 - **트리거 조건**: 전조("상대 소환수가 직접 공격을 선언했다면")를 위해 `Ability::Triggered`에 `condition: Option<Condition>`과, 상대 행동에 반응하는 `Trigger`가 필요하다(시나리오 4).
 - **영창 패턴**: `Trigger::Chant { pattern, extra }` 같은 전용 형태로 둔다(시나리오 10).
 - **게임 상태의 나머지**: 첫 손패, 턴 진행(`active_player`, `turn`), 이벤트 큐, 구역 이동 함수 `move_card`.
-- **자원존의 카드 정보**: `Mana`는 `Vec<CardId>`가 되었다. 깐 순서(영창), 깐 턴(다색 첫 턴 제약), 탭 여부는 `CardInstance`의 `entered_turn`, `tapped`로 표현할지 정해야 한다.

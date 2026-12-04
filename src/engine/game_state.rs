@@ -1,7 +1,7 @@
 use std::{collections::HashMap, rc::Rc};
 
 use crate::card::{CardDb, CardId, CardInstance, DefId};
-use crate::player::{Deck, Library, Player, PlayerId};
+use crate::player::{DEFAULT_MAX_MANA, Deck, Library, Place, Player, PlayerId};
 
 pub struct GameState {
     db: Rc<CardDb>,
@@ -38,6 +38,48 @@ impl GameState {
                        active_player: 0, turn: 0,
                        rng })
     }
+
+    pub fn move_card(&mut self, id: CardId, to: Place) -> Result<(), MoveError> {
+        if id >= self.next_id{
+            return Err(MoveError::UnreleasedCardId)
+        }
+        
+        let (player_id, place) = match self.find_card(id) {
+            Some(location_info) => location_info,
+            None => return Err(MoveError::CardNotExist(id))
+        };
+
+        // 마법사는 게임 내내 Field.hero 자리에 고정
+        if self.players[player_id as usize].field().hero() == id {
+            return Err(MoveError::CannotMoveHero(id));
+        }
+
+
+
+        Ok(())
+    }
+
+    /// 카드가 있는 곳: (구역의 주인, 구역). 게임에 없는 카드면 None.
+    /// 마법사(hero)는 Place::Field로 찾힌다.
+    pub fn find_card(&self, id: CardId) -> Option<(PlayerId, Place)> {
+        for player in &self.players {
+            let place = if player.field().contains(id) {
+                Place::Field
+            } else if player.hand().contains(id) {
+                Place::Hand
+            } else if player.mana().contains(id) {
+                Place::Mana
+            } else if player.graveyard().contains(id) {
+                Place::Graveyard
+            } else if player.library().contains(id) {
+                Place::Library
+            } else {
+                continue;
+            };
+            return Some((player.id(), place));
+        }
+        None
+    }
 }
 
 /// 카드 한 장을 만들어 저장소에 넣고 새 CardId를 돌려준다.
@@ -54,9 +96,10 @@ fn setup_player(id: PlayerId, deck: &Deck, db: &CardDb,
                 cards: &mut HashMap<CardId, CardInstance>, next_id: &mut CardId,
                 rng: &mut Rng) -> Result<Player, SetupError> {
     let wizard = db.get(deck.wizard).ok_or(SetupError::UnknownCard(deck.wizard))?;
-    if !wizard.is_wizard() {
+    let Some(wizard_def) = wizard.as_wizard() else {
         return Err(SetupError::NotWizard(deck.wizard));
-    }
+    };
+    let max_mana = wizard_def.max_resources.unwrap_or(DEFAULT_MAX_MANA);
     let hero = spawn(deck.wizard, id, db, cards, next_id)?;
 
     let mut library = Vec::with_capacity(deck.contents.len());
@@ -65,7 +108,15 @@ fn setup_player(id: PlayerId, deck: &Deck, db: &CardDb,
     }
     rng.shuffle(&mut library);
 
-    Ok(Player::new(id, hero, Library::new(library)))
+    Ok(Player::new(id, hero, Library::new(library), max_mana))
+}
+
+/// 카드를 옮기지 못한 이유
+#[derive(Debug, PartialEq, Eq)]
+pub enum MoveError{
+    UnreleasedCardId,       // 아직 발급되지 않은 CardId
+    CardNotExist(CardId),   // 발급됐지만 어느 구역에도 없음
+    CannotMoveHero(CardId), // 마법사는 필드에 고정
 }
 
 struct Rng {
@@ -145,7 +196,7 @@ mod tests {
         assert_eq!(game.cards.len(), 12);
         for (i, p) in game.players.iter().enumerate() {
             assert_eq!(p.id() as usize, i);
-            let hero = &game.cards[p.field().hero()];
+            let hero = &game.cards[&p.field().hero()];
             assert!(hero.is_wizard());
             assert_eq!(hero.owner, p.id());
             assert_eq!(p.library().size(), 5);
@@ -170,5 +221,44 @@ mod tests {
         assert_eq!(GameState::new(db(), [deck(), unknown], 1).err(), Some(SetupError::UnknownCard(9999)));
         let no_wizard = Deck::new(101, vec![]);
         assert_eq!(GameState::new(db(), [no_wizard, deck()], 1).err(), Some(SetupError::NotWizard(101)));
+    }
+
+    #[test]
+    fn find_card_finds_every_card_once() {
+        let game = GameState::new(db(), [deck(), deck()], 3).unwrap();
+        for (&id, card) in &game.cards {
+            let (player, place) = game.find_card(id).expect("모든 카드는 어딘가에 있어야 함");
+            assert_eq!(player, card.owner);
+            if card.is_wizard() {
+                assert!(matches!(place, Place::Field)); // 마법사도 필드
+            } else {
+                assert!(matches!(place, Place::Library));
+            }
+        }
+        assert_eq!(game.find_card(game.next_id), None);
+    }
+
+    #[test]
+    fn hero_cannot_move() {
+        let mut game = GameState::new(db(), [deck(), deck()], 3).unwrap();
+        let hero = game.players[0].field().hero();
+        assert_eq!(game.move_card(hero, Place::Hand), Err(MoveError::CannotMoveHero(hero)));
+        assert_eq!(game.move_card(game.next_id, Place::Hand), Err(MoveError::UnreleasedCardId));
+    }
+
+    #[test]
+    fn is_full_means_no_room() {
+        let game = GameState::new(db(), [deck(), deck()], 3).unwrap();
+        let p = &game.players[0];
+        // 빈 구역은 가득 차지 않았다
+        assert!(!p.is_full(Place::Field));
+        assert!(!p.is_full(Place::Hand));
+        assert!(!p.is_full(Place::Mana)); // 적색 마법사: 상한 5, 0장
+    }
+
+    #[test]
+    fn zero_max_mana_is_full_without_panic() {
+        let p = Player::new(0, 0, Library::new(vec![]), 0);
+        assert!(p.is_full(Place::Mana));
     }
 }
