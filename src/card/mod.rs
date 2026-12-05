@@ -94,6 +94,18 @@ impl CardInstance {
         }
     }
 
+    /// 카드 상태를 막 만들어진 상태(new와 같음)로 되돌린다.
+    /// 언제 초기화할지는 부르는 쪽(룰)이 정한다.
+    pub fn reset(&mut self) {
+        self.controller = self.owner;
+        self.damage = 0;
+        self.enchant.clear();
+        self.entered_turn = 0;
+        self.attacked_this_turn = false;
+        self.tapped = false;
+        self.face_down = false;
+    }
+
     pub fn is_wizard(&self) -> bool {
         self.def.is_wizard()
     }

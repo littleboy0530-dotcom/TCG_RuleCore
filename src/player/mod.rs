@@ -7,6 +7,7 @@ pub mod mana;
 pub mod field;
 pub mod library;
 pub mod zone;
+pub mod oblivion;
 
 pub use wizard::*;
 pub use deck::*;
@@ -15,6 +16,7 @@ pub use mana::*;
 pub use graveyard::*;
 pub use field::*;
 pub use library::*;
+pub use oblivion::*;
 pub(crate) use zone::Zone;
 
 use crate::card::CardId;
@@ -35,6 +37,7 @@ pub struct Player{
     hand: Hand,
     mana: Mana,
     graveyard: Graveyard,
+    oblivion: Oblivion,
 }
 
 impl Player {
@@ -42,7 +45,9 @@ impl Player {
         Player { id, field: Field::new(hero),
                  library, hand: Hand::new(),
                  mana: Mana::new(max_mana),
-                 graveyard: Graveyard::new() }
+                 graveyard: Graveyard::new(),
+                 oblivion: Oblivion::new(),
+                }
     }
 
     /// 구역이 가득 차서 더 넣을 수 없는지
@@ -58,6 +63,15 @@ impl Player {
         &self.field
     }
 
+    pub(crate) fn field_mut(&mut self) -> &mut Field{
+        &mut self.field
+    }
+
+    /// 덱 더미. top()으로 맨 위 카드를 볼 때 쓴다.
+    pub fn library(&self) -> &Library{
+        &self.library
+    }
+
     pub (crate) fn zone(&self, place: Place) -> &dyn Zone {
         match place {
             Place::Field => &self.field,
@@ -65,6 +79,7 @@ impl Player {
             Place::Mana => &self.mana,
             Place::Graveyard => &self.graveyard,
             Place::Library => &self.library,
+            Place::Oblivion => &self.oblivion,
         }
     }
 
@@ -75,6 +90,7 @@ impl Player {
             Place::Mana => &mut self.mana,
             Place::Graveyard => &mut self.graveyard,
             Place::Library => &mut self.library,
+            Place::Oblivion => &mut self.oblivion,
         }
     }
 }
@@ -92,10 +108,11 @@ pub enum Place{
     Hand,
     Mana,
     Graveyard,
+    Oblivion,
 }
 
 impl Place {
-    pub (crate) fn list() -> [Place;5]{
-        [Place::Field, Place::Graveyard, Place::Hand, Place::Library, Place::Mana]
+    pub (crate) fn list() -> [Place;6]{
+        [Place::Field, Place::Graveyard, Place::Hand, Place::Library, Place::Mana, Place::Oblivion]
     }
 }

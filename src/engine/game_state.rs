@@ -1,15 +1,17 @@
 use std::{collections::HashMap, rc::Rc};
 
 use crate::card::{CardDb, CardId, CardInstance, DefId};
-use crate::player::{DEFAULT_MAX_MANA, Deck, Library, Place, Player, PlayerId};
+use crate::player::{DEFAULT_MAX_MANA, Deck, Library, Place, Player, PlayerId, Zone};
 
 pub struct GameState {
     db: Rc<CardDb>,
     next_id: CardId,
     cards: HashMap<CardId, CardInstance>,
     players: [Player;2],
+    first_player: PlayerId,
     active_player:PlayerId,
     turn: u32,
+    result: Option<GameResult>,
     rng: Rng,
 }
 
@@ -18,6 +20,13 @@ pub struct GameState {
 pub enum SetupError {
     UnknownCard(DefId), // CardDb에 없는 카드
     NotWizard(DefId),   // Deck.wizard가 마법사 카드가 아님
+    UnmatchedDeckSize{wizard_deck_size: usize, deck_size: usize},
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GameResult{
+    Win(PlayerId),
+    Draw,
 }
 
 impl GameState {
@@ -32,10 +41,14 @@ impl GameState {
         let [d0, d1] = decks;
         let p0 = setup_player(0, &d0, &db, &mut cards, &mut next_id, &mut rng)?;
         let p1 = setup_player(1, &d1, &db, &mut cards, &mut next_id, &mut rng)?;
+        let first = rng.below(2) as PlayerId;
 
         Ok(GameState { db, next_id, cards,
                        players: [p0, p1],
-                       active_player: 0, turn: 0,
+                       first_player: first,
+                       active_player: first, 
+                       turn: 0,
+                       result: None,
                        rng })
     }
 
@@ -54,8 +67,47 @@ impl GameState {
             return Err(MoveError::CannotMoveHero(id));
         }
 
-        // TODO: 출발 구역에서 빼고 도착 구역에 넣기, 상태 초기화
-        todo!("move_card: {id}를 {place:?}에서 {to:?}로 옮기기")
+        // 도착 구역은 항상 카드 주인의 것 (예: 상대가 조종하던 내 카드는 내 묘지로)
+        let owner = self.cards[&id].owner;
+        let same_zone = owner == player_id && place == to;
+        if !same_zone && self.players[owner as usize].is_full(to) {
+            return Err(MoveError::ZoneFull(to));
+        }
+
+        self.players[player_id as usize].zone_mut(place).remove(id);
+        self.players[owner as usize].zone_mut(to).push(id);
+
+        Ok(())
+    }
+
+    pub fn annihilate(&mut self, id: CardId) -> Result<(), MoveError>{
+        let (player_id, place) = match self.find_card(id) {
+            Some(location_info) => location_info,
+            None => return Err(MoveError::CardNotExist(id))//이미 영멸된걸로 판단하고 넘어감
+        };
+
+        if self.players[player_id as usize].field().hero() == id {
+            return Err(MoveError::CannotMoveHero(id));
+        }
+
+        self.players[player_id as usize].zone_mut(place).remove(id);
+        let _ = self.cards.remove(&id);
+
+        Ok(())
+    }
+
+    pub fn first_player(&self) -> PlayerId { self.first_player }
+    pub fn is_first(&self, player: PlayerId) -> bool { player == self.first_player }
+    pub fn opponent(player: PlayerId) -> PlayerId { 1 - player }
+
+    /// 게임 결과. 진행 중이면 None.
+    pub fn result(&self) -> Option<GameResult> { self.result }
+
+    /// 게임을 끝낸다. 이미 끝났으면 처음 결과를 유지한다.
+    pub(crate) fn end_game(&mut self, result: GameResult) {
+        if self.result.is_none() {
+            self.result = Some(result);
+        }
     }
 
     /// 카드가 있는 곳: (구역의 주인, 구역). 게임에 없는 카드면 None.
@@ -69,6 +121,14 @@ impl GameState {
             }
         }
         None
+    }
+
+    pub fn players(&self) -> &[Player;2]{
+        &self.players
+    }
+
+    pub fn players_mut(&mut self) -> &mut [Player;2]{
+        &mut self.players
     }
 }
 
@@ -89,6 +149,12 @@ fn setup_player(id: PlayerId, deck: &Deck, db: &CardDb,
     let Some(wizard_def) = wizard.as_wizard() else {
         return Err(SetupError::NotWizard(deck.wizard));
     };
+
+    if wizard_def.deck_size as usize != deck.contents.len(){
+            return Err(SetupError::UnmatchedDeckSize 
+                { wizard_deck_size: wizard_def.deck_size as usize, deck_size: deck.contents.len() })
+    }
+    
     let max_mana = wizard_def.max_resources.unwrap_or(DEFAULT_MAX_MANA);
     let hero = spawn(deck.wizard, id, db, cards, next_id)?;
 
@@ -107,6 +173,7 @@ pub enum MoveError{
     UnreleasedCardId,       // 아직 발급되지 않은 CardId
     CardNotExist(CardId),   // 발급됐지만 어느 구역에도 없음
     CannotMoveHero(CardId), // 마법사는 필드에 고정
+    ZoneFull(Place),        // 도착 구역이 가득 참
 }
 
 struct Rng {
@@ -132,6 +199,7 @@ impl Rng {
         x
     }
 
+    ///구간 (0..n)에서 랜덤으로 1개를 뽑는다.
     fn below(&mut self, n: u64) -> u64 {
         self.next() % n
     }
@@ -166,13 +234,15 @@ impl Rng {
 mod tests {
     use super::*;
     use std::path::Path;
+    use crate::player::Zone;
 
     fn db() -> CardDb {
         CardDb::load_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/card_db")).unwrap()
     }
 
+    /// 적색 마법사(deck_size 30)에 맞춘 30장 덱
     fn deck() -> Deck {
-        Deck::new(1, vec![101, 101, 102, 301, 901])
+        Deck::new(1, vec![101, 101, 102, 301, 901].repeat(6))
     }
 
     fn library_defs(game: &GameState, p: usize) -> Vec<DefId> {
@@ -182,19 +252,21 @@ mod tests {
     #[test]
     fn hero_is_on_field_and_library_is_full() {
         let game = GameState::new(db(), [deck(), deck()], 42).unwrap();
-        // 플레이어당 마법사 1장 + contents 5장
-        assert_eq!(game.cards.len(), 12);
+        // 플레이어당 마법사 1장 + contents 30장
+        assert_eq!(game.cards.len(), 62);
         for (i, p) in game.players.iter().enumerate() {
             assert_eq!(p.id() as usize, i);
             let hero = &game.cards[&p.field().hero()];
             assert!(hero.is_wizard());
             assert_eq!(hero.owner, p.id());
-            assert_eq!(p.zone(Place::Library).size(), 5);
+            assert_eq!(p.zone(Place::Library).size(), 30);
             assert!(p.zone(Place::Library).cards().iter().all(|id| game.cards[id].owner == p.id()));
         }
         let mut defs = library_defs(&game, 0);
         defs.sort();
-        assert_eq!(defs, vec![101, 101, 102, 301, 901]);
+        let mut expected = deck().contents;
+        expected.sort();
+        assert_eq!(defs, expected);
     }
 
     #[test]
@@ -207,10 +279,15 @@ mod tests {
 
     #[test]
     fn rejects_bad_decks() {
-        let unknown = Deck::new(1, vec![101, 9999]);
+        let mut contents = vec![101; 29];
+        contents.push(9999);
+        let unknown = Deck::new(1, contents);
         assert_eq!(GameState::new(db(), [deck(), unknown], 1).err(), Some(SetupError::UnknownCard(9999)));
         let no_wizard = Deck::new(101, vec![]);
         assert_eq!(GameState::new(db(), [no_wizard, deck()], 1).err(), Some(SetupError::NotWizard(101)));
+        let short = Deck::new(1, vec![101; 29]);
+        assert_eq!(GameState::new(db(), [deck(), short], 1).err(),
+                   Some(SetupError::UnmatchedDeckSize { wizard_deck_size: 30, deck_size: 29 }));
     }
 
     #[test]
@@ -250,5 +327,139 @@ mod tests {
     fn zero_max_mana_is_full_without_panic() {
         let p = Player::new(0, 0, Library::new(vec![]), 0);
         assert!(p.is_full(Place::Mana));
+    }
+
+    /// 불변식: 모든 카드가 정확히 한 구역에 한 번만 있다.
+    fn assert_consistent(game: &GameState) {
+        let mut seen: Vec<CardId> = Vec::new();
+        for p in &game.players {
+            seen.extend(p.field().all());
+            // 필드는 마법사 때문에 all()로 따로 센다
+            for place in Place::list().into_iter().filter(|&p| p != Place::Field) {
+                seen.extend_from_slice(p.zone(place).cards());
+            }
+        }
+        seen.sort();
+        let mut all: Vec<CardId> = game.cards.keys().copied().collect();
+        all.sort();
+        assert_eq!(seen, all, "구역의 카드 목록과 저장소가 어긋남 (중복 또는 누락)");
+    }
+
+    #[test]
+    fn move_card_moves_without_touching_state() {
+        let mut game = GameState::new(db(), [deck(), deck()], 3).unwrap();
+        let id = game.players[0].library().top().unwrap();
+        {
+            let card = game.cards.get_mut(&id).unwrap();
+            card.damage = 3;
+            card.tapped = true;
+            card.controller = 1;
+        }
+
+        game.move_card(id, Place::Field).unwrap();
+        assert_eq!(game.find_card(id), Some((0, Place::Field)));
+        // move_card는 옮기기만 한다. 상태는 그대로
+        let card = &game.cards[&id];
+        assert_eq!((card.damage, card.tapped, card.controller), (3, true, 1));
+        assert_consistent(&game);
+
+        game.move_card(id, Place::Graveyard).unwrap();
+        assert_eq!(game.find_card(id), Some((0, Place::Graveyard)));
+        assert_consistent(&game);
+    }
+
+    #[test]
+    fn reset_returns_card_to_new_state() {
+        let mut game = GameState::new(db(), [deck(), deck()], 3).unwrap();
+        let id = game.players[0].library().top().unwrap();
+        let card = game.cards.get_mut(&id).unwrap();
+        card.damage = 3;
+        card.tapped = true;
+        card.controller = 1;
+        card.entered_turn = 4;
+        card.reset();
+        assert_eq!((card.damage, card.tapped, card.controller, card.entered_turn), (0, false, 0, 0));
+    }
+
+    #[test]
+    fn leaving_card_goes_to_owner_zone() {
+        let mut game = GameState::new(db(), [deck(), deck()], 3).unwrap();
+        // 0번 플레이어의 카드가 1번 플레이어 필드에 있는 상황 (조종권을 빼앗긴 경우)
+        let id = game.players[0].library().top().unwrap();
+        game.players[0].zone_mut(Place::Library).remove(id);
+        game.players[1].zone_mut(Place::Field).push(id);
+        assert_eq!(game.find_card(id), Some((1, Place::Field)));
+
+        game.move_card(id, Place::Graveyard).unwrap();
+        assert_eq!(game.find_card(id), Some((0, Place::Graveyard)));
+        assert_consistent(&game);
+    }
+
+    #[test]
+    fn full_zone_rejects_and_keeps_card() {
+        let many = Deck::new(1, vec![101; 30]);
+        let mut game = GameState::new(db(), [many, deck()], 3).unwrap();
+        for _ in 0..5 {
+            let id = game.players[0].library().top().unwrap();
+            game.move_card(id, Place::Field).unwrap();
+        }
+        let id = game.players[0].library().top().unwrap();
+        assert_eq!(game.move_card(id, Place::Field), Err(MoveError::ZoneFull(Place::Field)));
+        assert_eq!(game.find_card(id), Some((0, Place::Library)));
+        assert_consistent(&game);
+    }
+
+    #[test]
+    fn move_to_oblivion_keeps_card() {
+        let mut game = GameState::new(db(), [deck(), deck()], 3).unwrap();
+        let id = game.players[0].library().top().unwrap();
+        game.move_card(id, Place::Oblivion).unwrap();
+        assert_eq!(game.find_card(id), Some((0, Place::Oblivion)));
+        assert!(game.cards.contains_key(&id)); // 망각은 기억한다
+        assert_consistent(&game);
+    }
+
+    #[test]
+    fn annihilate_forgets_card() {
+        let mut game = GameState::new(db(), [deck(), deck()], 3).unwrap();
+        let id = game.players[0].library().top().unwrap();
+        let before = game.cards.len();
+
+        game.annihilate(id).unwrap();
+        assert_eq!(game.find_card(id), None);
+        assert!(!game.cards.contains_key(&id)); // 엔진도 기억하지 않는다
+        assert_eq!(game.cards.len(), before - 1);
+        assert_consistent(&game);
+
+        // 다시 영멸하거나 옮기려 하면 없는 카드
+        assert_eq!(game.annihilate(id), Err(MoveError::CardNotExist(id)));
+        assert_eq!(game.move_card(id, Place::Hand), Err(MoveError::CardNotExist(id)));
+    }
+
+    #[test]
+    fn annihilate_from_oblivion() {
+        let mut game = GameState::new(db(), [deck(), deck()], 3).unwrap();
+        let id = game.players[0].library().top().unwrap();
+        game.move_card(id, Place::Oblivion).unwrap();
+        game.annihilate(id).unwrap();
+        assert_eq!(game.find_card(id), None);
+        assert_consistent(&game);
+    }
+
+    #[test]
+    fn hero_cannot_be_annihilated() {
+        let mut game = GameState::new(db(), [deck(), deck()], 3).unwrap();
+        let hero = game.players[1].field().hero();
+        assert_eq!(game.annihilate(hero), Err(MoveError::CannotMoveHero(hero)));
+        assert!(game.cards.contains_key(&hero));
+    }
+
+    #[test]
+    fn new_card_ids_are_not_reused_after_annihilate() {
+        let mut game = GameState::new(db(), [deck(), deck()], 3).unwrap();
+        let id = game.players[0].library().top().unwrap();
+        let next = game.next_id;
+        game.annihilate(id).unwrap();
+        assert_eq!(game.next_id, next); // 발급 번호는 줄지 않는다
     }
 }

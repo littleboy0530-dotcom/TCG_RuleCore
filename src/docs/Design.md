@@ -136,7 +136,7 @@ Amount ── Fixed(n) / X / Count(Filter) / DeckSize(PlayerRef) / RemainMana(Pl
 ## player: 플레이어와 구역
 
 - `Player`: 좌석. `id`와 구역들(`field`, `library`, `hand`, `mana`, `graveyard`). 모든 구역은 `CardId`만 갖고, 실제 카드는 `GameState.cards`에 있다.
-- `Field { hero, contents }`: 전투 구역. **마법사(`hero`)도 필드에 있는 것으로 본다.** `hero`는 항상 1장, `contents`는 소환수와 도구. `Field::all()`은 hero를 먼저, 그다음 `contents`를 돌려준다. 그래서 `place: Field` 필터는 마법사도 포함하고, 마법사를 빼려면 `kind`에서 `Player`를 빼면 된다.
+- `Field { hero, tool, contents }`: 전투 구역. **마법사(`hero`)도 필드에 있는 것으로 본다.** `hero`는 항상 1장, `tool`은 마법사가 장착한 도구(없으면 `None`), `contents`는 소환수 등 칸을 차지하는 카드. `Field::all()`은 hero, tool, `contents` 순서로 돌려준다. `Zone::cards()`/`size()`는 칸 계산용이라 hero와 tool을 뺀다. 그래서 `place: Field` 필터는 마법사도 포함하고, 마법사를 빼려면 `kind`에서 `Player`를 빼면 된다.
 - `PlayerId = u16`: 게임 중 플레이어(좌석) ID.
 - `PlayerRef`: 카드 데이터가 플레이어를 가리키는 방법. `Me`, `Opponent`.
 - `Place`: 구역. `Field`, `Library`(덱 더미), `Hand`, `Mana`(자원존), `Graveyard`.
@@ -214,7 +214,15 @@ pub struct GameState {
 ```
 
 - **`DefId`와 `CardId`:** `DefId`는 카드 종류(메타, JSON의 `id`), `CardId`는 이번 게임의 실물 한 장이다. 같은 카드 3장은 `DefId` 하나, `CardId` 셋이다.
-- **카드 저장소:** 실제 카드(버프, 피해, 상태)는 `cards`에만 있고 구역은 `CardId` 목록이다. 효과, 이벤트, 트리거가 카드를 ID 하나로 가리키고, 어느 구역에 있든 같은 방식으로 찾아 고칠 수 있다. 구역 이동은 `move_card`(예정) 한 곳을 거쳐 `cards`와 구역이 어긋나지 않게 한다.
+- **카드 저장소:** 실제 카드(버프, 피해, 상태)는 `cards`에만 있고 구역은 `CardId` 목록이다. 효과, 이벤트, 트리거가 카드를 ID 하나로 가리키고, 어느 구역에 있든 같은 방식으로 찾아 고칠 수 있다. 구역 이동은 `move_card` 한 곳을 거쳐 `cards`와 구역이 어긋나지 않게 한다.
+- **계층:** 카드 효과, 턴 진행 → 행동(`draw`, `summon`, `destroy` 등, 그 행동만의 규칙과 이벤트) → `move_card`(이동) → 구역(`Zone`). 위층은 바로 아래층만 부른다.
+- **`Zone` 트레잇 (`player/zone.rs`, `pub(crate)`):** 구역은 `cards()`, `cards_mut()`만 구현하고 `contains`, `size`, `is_empty`, `is_full`(`capacity()` 기준), `push`, `remove`는 기본 구현을 쓴다. `Player::zone(place)` / `zone_mut(place)`가 `&dyn Zone`을 돌려준다.
+  - `Field`는 `contains`만 덮어써 마법사도 찾는다. `cards()`, `size()`는 마법사를 빼므로 필드 칸 수에 쓰고, "필드의 모든 카드"는 `Field::all()`을 쓴다.
+- **`find_card(id) -> Option<(PlayerId, Place)>`:** 두 플레이어의 구역을 차례로 뒤진다. 마법사는 `Place::Field`로 찾힌다.
+- **`move_card(id, to) -> Result<(), MoveError>`:**
+  1. 검사: 미발급 ID(`UnreleasedCardId`), 구역에 없음(`CardNotExist`), 마법사(`CannotMoveHero`), 도착 구역이 가득 참(`ZoneFull`).
+  2. 출발 구역에서 빼고 **카드 주인의** 도착 구역에 넣는다. 카드 상태(피해, 버프 등)는 건드리지 않는다.
+- **`CardInstance::reset()`:** 카드 상태를 막 만들어진 상태로 되돌린다. 언제 초기화하는지는 룰이 정하며, 이동한다고 자동으로 초기화하지 않는다.
 - **`GameState::new(db, [Deck; 2], seed) -> Result<GameState, SetupError>`:**
   1. 플레이어마다 `deck.wizard`가 DB에 있고 마법사 카드인지 확인한다.
   2. 마법사를 `spawn`해 `Field::new(hero)`로 필드에 놓는다.
@@ -270,18 +278,33 @@ fn resolve(effect: &Effect, ctx: &Context, game: &mut GameState);
 - 상대가 응답할 수 있으면(전조, 청색 차단) `(Effect, Context)`를 이벤트 큐에 넣고 응답이 끝난 뒤 `resolve`한다. 차단되면 버린다.
 - 효과가 다른 트리거를 일으키면(예: 피해로 죽어 파괴시 발동) 새 `Context`를 큐에 넣고, 지금 효과가 끝난 뒤 처리한다.
 
-## 룰 결정 (2026-12-02)
+## 룰 결정
 
 - **체력 지불은 피해가 아니다.** 자색 등의 "체력 지불"은 생명력을 잃는 것이다. "피해를 받을 때" 트리거, 피해 감소, 피해 이벤트가 반응하지 않는다. 엔진에서는 피해(`damage`)와 생명력 잃기를 다른 경로로 처리한다 (시나리오 9).
 - **"무작위 적"은 상대 마법사를 포함한다.** `Filter { side: Enemy, kind: [Minion, Player], place: Field }`.
   - "무작위 적 소환수"는 상대 소환수 중에서만 고른다: `kind: [Minion]`.
   - 마법사가 필드에 있는 것으로 보기 때문에(`Field.hero`) 두 경우 모두 `kind`만 바꾸면 된다.
 - **마법사 수치는 마법사마다 다르다.** `WizardDef.hp`와 `deck_size`는 카드마다 정하고, 기본값은 둘 다 30이다.
+- **덱 장수는 마법사의 `deck_size`와 정확히 같아야 한다.** 다르면 게임을 시작하지 않는다(`SetupError::UnmatchedDeckSize`). 그래서 시작 손패를 받다가 덱이 모자라는 일은 없다.
 - **자원존의 카드 정보는 `CardInstance`에 있다.** 깐 턴은 `entered_turn`, 사용 여부는 `tapped`다. 깐 순서(영창 패턴)는 `Mana`의 `Vec<CardId>` 순서다.
+- **마법사는 되돌리기, 파괴 효과의 대상이 아니고, 필드 칸도 차지하지 않는다.** 그래서 `move_card`는 마법사를 옮기지 않는다(`CannotMoveHero`).
+- **도구는 필드 칸을 차지하지 않는다.** 도구를 장착한 상태에서 다시 장착하면 기존 도구는 묘지로 간다(`GameState::equip`).
+- **구역 상한:** 필드 5장(마법사, 도구 제외), 손패 10장, 자원존은 마법사의 `max_resources`(없으면 10장), 덱 더미 128장, 묘지 512장. 망각은 상한이 없다.
+- **카드가 이동하면 주인의 구역으로 간다.** 상대가 조종하던 내 카드가 파괴되면 내 묘지로 간다.
+- **빈 덱에서 뽑으려 하면 그 플레이어가 패배한다.**
+- **드로우:** 턴 시작에 2장을 뽑는다. 선공은 첫 턴에만 1장을 뽑는다.
+- **선후공은 시드 RNG로 무작위로 정한다.**
+- **시작 손패는 양쪽 모두 5장이고, 멀리건은 1회, 선택 교체다.** 멀리건 뒤 첫 턴 드로우는 선공 1장, 후공 2장(평소대로)이다. 바꿀 카드를 고르면 그 장수만큼 새로 뽑는데, 바꾼 카드는 멀리건 동안 다시 뽑히지 않는다(새로 뽑은 뒤 덱에 넣고 섞는다).
+- **손패 상한은 10장이다.** 가득 찬 상태에서 뽑은 카드는 망각된다. 망각된 카드는 상대에게도 공개된다.
+- **카드가 게임에서 빠지는 방식은 세 가지다.**
+  - **묘지** (`Place::Graveyard`): 파괴된 카드와 사용한 주문.
+  - **망각** (`Place::Oblivion`): 버린 카드, 손패 초과로 뽑은 카드. 따로 모아 두며, 자색 등 특정 능력으로만 되돌릴 수 있다.
+  - **영멸**: 어떤 경우에도 돌아오지 않는다. 구역이 아니며, 엔진도 기억하지 않는다(`cards` 저장소에서 지운다). `CardId`는 재사용하지 않으므로 지난 이벤트가 엉뚱한 카드를 가리키지 않는다.
 
 ## 미해결 사항
 
 - **`Ability::Static`**: 오라, 비용 수정 같은 상시 효과는 "있는 동안 적용"이라 한 번 실행하는 `Effect`와 성격이 달라서 별도 타입이 필요하다.
 - **트리거 조건**: 전조("상대 소환수가 직접 공격을 선언했다면")를 위해 `Ability::Triggered`에 `condition: Option<Condition>`과, 상대 행동에 반응하는 `Trigger`가 필요하다(시나리오 4).
 - **영창 패턴**: `Trigger::Chant { pattern, extra }` 같은 전용 형태로 둔다(시나리오 10).
-- **게임 상태의 나머지**: 첫 손패, 턴 진행(`active_player`, `turn`), 이벤트 큐, 구역 이동 함수 `move_card`.
+- **게임 상태의 나머지**: `draw`(빈 덱 패배 처리, 게임 종료 상태), 첫 손패, 턴 진행(`active_player`, `turn`), 이벤트 큐.
+- **망각과 영멸**: 손패 초과 공개 이벤트(`Event::CardBurned`)의 형태. 어떤 효과가 망각이고 어떤 효과가 영멸인지(예: 자색 주문이 제외한 자원 5장).
