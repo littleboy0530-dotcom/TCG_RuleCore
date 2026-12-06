@@ -32,6 +32,7 @@ const MAX_GRAVEYARD_SIZE:usize = 512;
 /// 싸우는 마법사(hero)는 카드처럼 동작하며 field 안에 있다.
 pub struct Player{
     id: PlayerId,
+    pub(crate) mulligan: bool,//멀리건을 마쳤는지 (1회)
     field: Field,//hero 포함
     library: Library,//덱 더미 (덱 목록 Deck은 게임 시작 때만 쓴다)
     hand: Hand,
@@ -42,7 +43,8 @@ pub struct Player{
 
 impl Player {
     pub fn new(id: PlayerId, hero: CardId, library: Library, max_mana: u8) -> Self {
-        Player { id, field: Field::new(hero),
+        Player { id, mulligan: false,
+                 field: Field::new(hero),
                  library, hand: Hand::new(),
                  mana: Mana::new(max_mana),
                  graveyard: Graveyard::new(),
@@ -59,6 +61,15 @@ impl Player {
         self.id
     }
 
+    pub fn hand(&self) -> &Hand{
+        &self.hand
+    }
+
+    /// 카드를 넣고 빼는 것은 move_card로 할 것 (불변식 유지)
+    pub(crate) fn hand_mut(&mut self) -> &mut Hand{
+        &mut self.hand
+    }
+
     pub fn field(&self) -> &Field{
         &self.field
     }
@@ -70,6 +81,10 @@ impl Player {
     /// 덱 더미. top()으로 맨 위 카드를 볼 때 쓴다.
     pub fn library(&self) -> &Library{
         &self.library
+    }
+
+    pub(crate) fn library_mut(&mut self) -> &mut Library{
+        &mut self.library
     }
 
     pub (crate) fn zone(&self, place: Place) -> &dyn Zone {
