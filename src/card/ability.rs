@@ -51,14 +51,14 @@ pub enum Amount{
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Filter{
-    side: Side,
-    kind: Vec<KindTag>,
-    keyword: Vec<Keyword>,
-    place: Option<Place>,
+    pub side: Side,
+    pub kind: Vec<KindTag>,//비어 있으면 모든 종류
+    pub keyword: Vec<Keyword>,//모두 가져야 함
+    pub place: Option<Place>,//None이면 모든 구역
 }
 
 impl Filter {
-    fn any() -> Filter {
+    pub fn any() -> Filter {
         Filter { side: Side::Any, kind: vec![], keyword: vec![], place: None }
     }
 }
@@ -73,14 +73,14 @@ pub enum CompareOps{
     Ge,//greater or equal 크거나 같음 (>=)
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Side{
     Mine,
     Enemy,
     Any,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum KindTag{
     Minion,
     Tool,
@@ -88,14 +88,14 @@ pub enum KindTag{
     Player,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Trigger{
     OnPlay,
     OnDeath,
     OnAttackThis,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Keyword{
     Charge,
     Chant,

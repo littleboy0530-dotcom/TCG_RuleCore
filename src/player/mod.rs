@@ -65,6 +65,10 @@ impl Player {
         &self.hand
     }
 
+    pub fn mana_mut(&mut self) -> &mut Mana{
+        &mut self.mana
+    }
+
     /// 카드를 넣고 빼는 것은 move_card로 할 것 (불변식 유지)
     pub(crate) fn hand_mut(&mut self) -> &mut Hand{
         &mut self.hand

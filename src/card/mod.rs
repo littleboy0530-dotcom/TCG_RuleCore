@@ -109,13 +109,61 @@ impl CardInstance {
     pub fn is_wizard(&self) -> bool {
         self.def.is_wizard()
     }
+
+    /// 부여된 스탯 버프의 합 (공격력, 체력)
+    fn stat_buff(&self) -> (i32, i32) {
+        self.enchant.iter().fold((0, 0), |(a, h), e| match e.buff {
+            Buff::StatBuff { attack, health } => (a + attack as i32, h + health as i32),
+            _ => (a, h),
+        })
+    }
+
+    /// 현재 공격력. 소환수는 카드 수치 + 버프, 도구는 도구의 공격력.
+    /// 마법사 자신의 공격력은 0이다(마법사의 공격은 장착한 도구가 정한다).
+    pub fn attack(&self) -> u16 {
+        let base = match self.def.kind {
+            Kind::Minion { attack, .. } | Kind::Tool { attack, .. } => attack as i32,
+            _ => 0,
+        };
+        (base + self.stat_buff().0).max(0) as u16
+    }
+
+    /// 최대 체력. 소환수는 체력 + 버프, 마법사는 hp + 버프, 도구는 내구도. 주문은 0.
+    pub fn max_health(&self) -> u16 {
+        let base = match &self.def.kind {
+            Kind::Minion { health, .. } => *health as i32,
+            Kind::Player(w) => w.hp as i32,
+            Kind::Tool { durability, .. } => *durability as i32,
+            Kind::Spell { .. } => 0,
+        };
+        let buff = if matches!(self.def.kind, Kind::Tool { .. }) { 0 } else { self.stat_buff().1 };
+        (base + buff).max(0) as u16
+    }
+
+    /// 현재 체력 (도구는 남은 내구도). 0 아래로는 내려가지 않는다.
+    pub fn health(&self) -> u16 {
+        self.max_health().saturating_sub(self.damage)
+    }
+
+    /// 체력(도구는 내구도)이 0 이하인지. 주문은 해당 없음.
+    pub fn is_dead(&self) -> bool {
+        !matches!(self.def.kind, Kind::Spell { .. }) && self.health() == 0
+    }
+
+    /// 카드에 적힌 키워드와 부여된 키워드
+    pub fn has_keyword(&self, keyword: Keyword) -> bool {
+        self.def.keywords.contains(&keyword)
+            || self.enchant.iter().any(|e| matches!(e.buff, Buff::Keyword(k) if k == keyword))
+    }
 }
 
+#[derive(Debug, Clone)]
 pub struct Enchant{
-    until: Option<u32>,
-    buff: Buff,
+    pub(crate) until: Option<u32>,//이 턴이 끝날 때 사라짐. None이면 영구
+    pub(crate) buff: Buff,
 }
 
+#[derive(Debug, Clone)]
 pub enum Buff{
     StatBuff{attack: i16, health: i16},
     Keyword(Keyword),

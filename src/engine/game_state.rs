@@ -1,9 +1,8 @@
-use std::{collections::HashMap, rc::Rc};
+use std::{collections::{HashMap, VecDeque}, rc::Rc};
 
 use crate::card::{CardDb, CardId, CardInstance, DefId};
-use crate::player::PlayerRef::Opponent;
 use crate::player::{DEFAULT_MAX_MANA, Deck, Library, Place, Player, PlayerId};
-use crate::engine::{action::{Action, ActionError}, event::Event};
+use crate::engine::{action::{Action, ActionError}, effect::PendingTrigger, event::Event};
 
 pub struct GameState {
     db: Rc<CardDb>,
@@ -12,9 +11,11 @@ pub struct GameState {
     cards: HashMap<CardId, CardInstance>,
     players: [Player;2],
     first_player: PlayerId,
-    active_player:PlayerId,
-    turn: u32,
+    pub(crate) active_player:PlayerId,
+    pub(crate) turn: u32,//선공의 첫 턴이 1. 양쪽 턴을 합쳐 센다
+    pub(crate) can_place_resource: bool,//이번 턴에 아직 자원을 깔 수 있는지 (깔거나 카드를 쓰면 닫힘)
     events: Vec<Event>,
+    pub(crate) triggers: VecDeque<PendingTrigger>,//처리를 기다리는 트리거 (파괴시 등)
     result: Option<GameResult>,
     rng: Rng,
 }
@@ -61,7 +62,8 @@ impl GameState {
                        players: [p0, p1],
                        first_player: first,
                        active_player: first, 
-                       turn: 0, events: Vec::new(),
+                       turn: 0, can_place_resource: false,
+                       events: Vec::new(), triggers: VecDeque::new(),
                        result: None,
                        rng })
     }
@@ -108,48 +110,66 @@ impl GameState {
         }
         
         self.deal_opening_hand();
-        
-        self.phase = Phase::Mulligan;
+
+        self.set_phase(Phase::Mulligan);
         self.take_events()
     }
 
+    /// 플레이어의 입력 하나를 처리하고, 그 결과로 일어난 일을 순서대로 돌려준다.
+    /// 거부된 입력(Err)은 게임 상태를 바꾸지 않는다.
     pub fn apply(&mut self, player: PlayerId, action: Action) -> Result<Vec<Event>, ActionError>{
-        match self.phase{
-            Phase::GameOver(_) => return Err(ActionError::GameOver(self.result.unwrap())),
-            _ => {},
-        }
-
+        self.events.clear();
         self.check_phase(player, &action)?;
 
-        match action {
-            Action::Mulligan { replace } => {self.mulligan(player, &replace)?;},
+        let result = match action {
+            Action::Mulligan { replace } => self.mulligan(player, &replace).map(|_| ()).map_err(ActionError::from),
+            Action::PlaceResource(card) => self.place_resource(player, card).map_err(ActionError::from),
+            Action::EndTurn => { self.end_turn(); Ok(()) },
+            Action::Cast { card, x, pay, targets } =>
+                self.cast(player, card, x, pay.as_deref(), &targets).map_err(ActionError::from),
+            Action::Attack { attacker, target } =>
+                self.attack(player, attacker, target).map_err(ActionError::from),
+        };
+        self.run_triggers();
+        if let Err(e) = result {
+            self.events.clear();
+            return Err(e);
         }
         self.advance_phase();
-
 
         Ok(self.take_events())
     }
 
     fn check_phase(&self, player: PlayerId, action: &Action) -> Result<(), ActionError>{
         match (self.phase, action) {
-            (Phase::GameOver(_), _) => Err(ActionError::GameOver(self.result.unwrap())),
+            (Phase::GameOver(result), _) => Err(ActionError::GameOver(result)),
             (Phase::Setup, _) => Err(ActionError::UnmatchedPhase),
             (Phase::Mulligan, Action::Mulligan { .. }) => Ok(()), // 양쪽 동시에
+            (Phase::Mulligan, _) => Err(ActionError::UnmatchedPhase),
             (Phase::Main(_), Action::Mulligan { .. }) => Err(ActionError::UnmatchedPhase),
+            (Phase::Main(active), _) if active != player => Err(ActionError::UnmatchedPlayer),
+            (Phase::Main(_), _) => Ok(()),
         }
     }
 
+    /// 입력을 처리한 뒤 다음 단계로 넘어갈 조건이 되었으면 넘긴다.
     fn advance_phase(&mut self){
         match self.phase {
             Phase::Mulligan => {
                 if self.players.iter().all(|p| p.mulligan){
-                    self.phase = Phase::Main(self.first_player);
                     self.active_player = self.first_player;
                     self.turn = 1;
+                    self.set_phase(Phase::Main(self.first_player));
+                    self.start_turn();
                 }
             },
-            _ => todo!(),
+            _ => {},
         }
+    }
+
+    pub(crate) fn set_phase(&mut self, phase: Phase){
+        self.phase = phase;
+        self.emit(Event::PhaseChanged(phase));
     }
 
     pub fn annihilate(&mut self, id: CardId) -> Result<(), MoveError>{
@@ -198,7 +218,17 @@ impl GameState {
     pub(crate) fn end_game(&mut self, result: GameResult) {
         if self.result.is_none() {
             self.result = Some(result);
+            self.emit(Event::GameEnded(result));
+            self.set_phase(Phase::GameOver(result));
         }
+    }
+
+    pub fn turn(&self) -> u32 { self.turn }
+
+    pub fn active_player(&self) -> PlayerId { self.active_player }
+
+    pub(crate) fn card(&self, id: CardId) -> Option<&CardInstance> {
+        self.cards.get(&id)
     }
 
     /// 카드가 있는 곳: (구역의 주인, 구역). 게임에 없는 카드면 None.
@@ -224,6 +254,15 @@ impl GameState {
 
     pub fn players_mut(&mut self) -> &mut [Player;2]{
         &mut self.players
+    }
+
+    pub(crate) fn card_mut(&mut self, id: CardId) -> Option<&mut CardInstance> {
+        self.cards.get_mut(&id)
+    }
+
+    /// 시드 RNG로 하나를 고른다 (무작위 대상 등)
+    pub(crate) fn rng_choose<T: Copy>(&mut self, items: &[T]) -> Option<T> {
+        self.rng.choose(items).copied()
     }
 }
 
