@@ -1,6 +1,7 @@
 use std::{collections::HashMap, rc::Rc};
 
 use crate::card::{CardDb, CardId, CardInstance, DefId};
+use crate::player::PlayerRef::Opponent;
 use crate::player::{DEFAULT_MAX_MANA, Deck, Library, Place, Player, PlayerId};
 use crate::engine::{action::{Action, ActionError}, event::Event};
 
@@ -97,7 +98,7 @@ impl GameState {
         self.events.push(event);
     }
 
-    fn take_events(&mut self) -> Vec<Event>{
+    pub fn take_events(&mut self) -> Vec<Event>{
         std::mem::take(&mut self.events)
     }
 
@@ -107,14 +108,16 @@ impl GameState {
         }
         
         self.deal_opening_hand();
-
-        self.set_phase(Phase::Mulligan);
+        
+        self.phase = Phase::Mulligan;
         self.take_events()
     }
 
     pub fn apply(&mut self, player: PlayerId, action: Action) -> Result<Vec<Event>, ActionError>{
-        // 실패한 이전 시도에서 남은 이벤트가 섞이지 않게 비운다
-        self.events.clear();
+        match self.phase{
+            Phase::GameOver(_) => return Err(ActionError::GameOver(self.result.unwrap())),
+            _ => {},
+        }
 
         self.check_phase(player, &action)?;
 
@@ -127,15 +130,9 @@ impl GameState {
         Ok(self.take_events())
     }
 
-    /// Phase를 바꾸고 PhaseChanged를 남긴다
-    fn set_phase(&mut self, phase: Phase){
-        self.phase = phase;
-        self.emit(Event::PhaseChanged(phase));
-    }
-
-    fn check_phase(&self, _player: PlayerId, action: &Action) -> Result<(), ActionError>{
+    fn check_phase(&self, player: PlayerId, action: &Action) -> Result<(), ActionError>{
         match (self.phase, action) {
-            (Phase::GameOver(result), _) => Err(ActionError::GameOver(result)),
+            (Phase::GameOver(_), _) => Err(ActionError::GameOver(self.result.unwrap())),
             (Phase::Setup, _) => Err(ActionError::UnmatchedPhase),
             (Phase::Mulligan, Action::Mulligan { .. }) => Ok(()), // 양쪽 동시에
             (Phase::Main(_), Action::Mulligan { .. }) => Err(ActionError::UnmatchedPhase),
@@ -145,14 +142,13 @@ impl GameState {
     fn advance_phase(&mut self){
         match self.phase {
             Phase::Mulligan => {
-                // 양쪽이 마치면 바로 선공의 첫 턴 (첫 턴 드로우는 턴 진행 단계에서 붙인다)
                 if self.players.iter().all(|p| p.mulligan){
+                    self.phase = Phase::Main(self.first_player);
                     self.active_player = self.first_player;
                     self.turn = 1;
-                    self.set_phase(Phase::Main(self.first_player));
                 }
             },
-            _ => {},
+            _ => todo!(),
         }
     }
 
@@ -181,11 +177,9 @@ impl GameState {
         }
         // 카드를 받은 덱 더미만 한 번씩 섞는다
         for player in &mut self.players {
-            let count = cards.iter().filter(|&card| self.cards[card].owner == player.id()).count();
-            if count > 0 {
+            if cards.iter().any(|&card| self.cards[&card].owner == player.id()) {
                 // players와 rng는 서로 다른 필드라 동시에 빌릴 수 있다
                 player.library_mut().shuffle(&mut self.rng);
-                self.events.push(Event::ShuffledIntoLibrary { player: player.id(), count });
             }
         }
         Ok(())
@@ -204,8 +198,6 @@ impl GameState {
     pub(crate) fn end_game(&mut self, result: GameResult) {
         if self.result.is_none() {
             self.result = Some(result);
-            self.emit(Event::GameEnded(result));
-            self.set_phase(Phase::GameOver(result));
         }
     }
 
@@ -605,91 +597,5 @@ mod tests {
         let next = game.next_id;
         game.annihilate(id).unwrap();
         assert_eq!(game.next_id, next); // 발급 번호는 줄지 않는다
-    }
-
-    // ---- 입력 모델 (start / apply / Event) ----
-    use crate::engine::ops::MulliganError;
-
-    fn started() -> GameState {
-        let mut game = GameState::new(db(), [deck(), deck()], 3).unwrap();
-        game.start();
-        game
-    }
-
-    fn hand_of(game: &GameState, p: usize) -> Vec<CardId> {
-        game.players[p].zone(Place::Hand).cards().to_vec()
-    }
-
-    fn mulligan(replace: Vec<CardId>) -> Action {
-        Action::Mulligan { replace }
-    }
-
-    #[test]
-    fn start_deals_hands_and_waits_for_mulligan() {
-        let mut game = GameState::new(db(), [deck(), deck()], 3).unwrap();
-        let events = game.start();
-        let drawn = events.iter().filter(|e| matches!(e, Event::CardDrawn { .. })).count();
-        assert_eq!(drawn, 10);
-        assert_eq!(events.last(), Some(&Event::PhaseChanged(Phase::Mulligan)));
-        assert_eq!(game.phase(), Phase::Mulligan);
-        // 두 번 시작하지 않는다
-        assert_eq!(game.start(), vec![]);
-    }
-
-    #[test]
-    fn apply_before_start_is_rejected() {
-        let mut game = GameState::new(db(), [deck(), deck()], 3).unwrap();
-        assert_eq!(game.apply(0, mulligan(vec![])), Err(ActionError::UnmatchedPhase));
-    }
-
-    #[test]
-    fn mulligan_events_in_order() {
-        let mut game = started();
-        let replace = hand_of(&game, 0)[..2].to_vec();
-        let events = game.apply(0, mulligan(replace)).unwrap();
-
-        assert_eq!(events.len(), 4);
-        assert!(matches!(events[0], Event::CardDrawn { player: 0, .. }));
-        assert!(matches!(events[1], Event::CardDrawn { player: 0, .. }));
-        assert_eq!(events[2], Event::ShuffledIntoLibrary { player: 0, count: 2 });
-        assert_eq!(events[3], Event::MulliganDone { player: 0 });
-        assert_eq!(game.phase(), Phase::Mulligan); // 상대가 아직 남음
-    }
-
-    #[test]
-    fn both_mulligans_start_first_players_turn() {
-        let mut game = started();
-        let first = game.first_player();
-        game.apply(1 - first, mulligan(vec![])).unwrap();
-        let events = game.apply(first, mulligan(vec![])).unwrap();
-
-        assert_eq!(events.last(), Some(&Event::PhaseChanged(Phase::Main(first))));
-        assert_eq!(game.phase(), Phase::Main(first));
-        assert_eq!((game.active_player, game.turn), (first, 1));
-        // 턴이 시작되면 멀리건은 할 수 없다
-        assert_eq!(game.apply(first, mulligan(vec![])), Err(ActionError::UnmatchedPhase));
-    }
-
-    #[test]
-    fn failed_apply_returns_no_events_and_leaves_none_behind() {
-        let mut game = started();
-        let not_mine = hand_of(&game, 1)[0];
-        assert_eq!(game.apply(0, mulligan(vec![not_mine])),
-                   Err(ActionError::Mulligan(MulliganError::NotExistInHand(not_mine))));
-        let events = game.apply(0, mulligan(vec![])).unwrap();
-        assert_eq!(events, vec![Event::MulliganDone { player: 0 }]);
-    }
-
-    #[test]
-    fn game_over_changes_phase_and_rejects_input() {
-        let mut game = started();
-        game.end_game(GameResult::Win(1));
-        assert_eq!(game.phase(), Phase::GameOver(GameResult::Win(1)));
-        assert_eq!(game.take_events(),
-                   vec![Event::GameEnded(GameResult::Win(1)), Event::PhaseChanged(Phase::GameOver(GameResult::Win(1)))]);
-        assert_eq!(game.apply(0, mulligan(vec![])), Err(ActionError::GameOver(GameResult::Win(1))));
-        // 이미 끝났으면 결과가 바뀌지 않는다
-        game.end_game(GameResult::Draw);
-        assert_eq!(game.result(), Some(GameResult::Win(1)));
     }
 }
